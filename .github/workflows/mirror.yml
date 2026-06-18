@@ -14,68 +14,96 @@ jobs:
         runs-on: ubuntu-latest
 
         steps:
-            - name: Checkout automation repo
-              uses: actions/checkout@v4
+            - uses: actions/checkout@v4
 
-            - name: Mirror repositories
+            - name: Sync mirrors
               env:
                   MIRROR_TOKEN: ${{ secrets.MIRROR_TOKEN }}
                   ORG_NAME: SpectraArcLabs
               run: |
                   set -euo pipefail
 
-                  while IFS= read -r repo; do
+                  while IFS= read -r line; do
 
-                      # Skip comments
-                      [[ "$repo" =~ ^[[:space:]]*# ]] && continue
+                    [[ "$line" =~ ^[[:space:]]*# ]] && continue
+                    [[ -z "${line// }" ]] && continue
 
-                      # Skip blank lines
-                      [[ -z "${repo// }" ]] && continue
+                    origin_url="${line%/}"
 
-                      repo="${repo%/}"
+                    clone_url="$origin_url"
+                    [[ "$clone_url" != *.git ]] && clone_url="${clone_url}.git"
 
-                      clone_url="$repo"
-                      [[ "$clone_url" != *.git ]] && clone_url="${clone_url}.git"
+                    path=$(echo "$origin_url" | sed -E 's#https?://github.com/##')
+                    path="${path%.git}"
 
-                      name=$(basename "$clone_url" .git)
+                    owner=$(echo "$path" | cut -d/ -f1)
+                    repo=$(echo "$path" | cut -d/ -f2)
 
-                      echo "Processing: $name"
+                    echo "Processing $owner/$repo"
 
-                      status=$(curl -s \
-                        -o /dev/null \
-                        -w "%{http_code}" \
+                    repo_json=$(curl -fsSL \
+                      -H "Accept: application/vnd.github+json" \
+                      "https://api.github.com/repos/$owner/$repo")
+
+                    description=$(echo "$repo_json" | jq -r '.description // ""')
+
+                    topics=$(echo "$repo_json" | jq -c '.topics // []')
+
+                    status=$(curl -s \
+                      -o /dev/null \
+                      -w "%{http_code}" \
+                      -H "Authorization: Bearer $MIRROR_TOKEN" \
+                      "https://api.github.com/repos/$ORG_NAME/$repo")
+
+                    if [ "$status" = "404" ]; then
+
+                      echo "Creating $ORG_NAME/$repo"
+
+                      curl -fsSL \
+                        -X POST \
                         -H "Authorization: Bearer $MIRROR_TOKEN" \
-                        "https://api.github.com/repos/$ORG_NAME/$name")
+                        -H "Accept: application/vnd.github+json" \
+                        "https://api.github.com/orgs/$ORG_NAME/repos" \
+                        -d "{
+                          \"name\": \"$repo\",
+                          \"description\": $(jq -Rn --arg s "$description (read-only mirror)" '$s'),
+                          \"homepage\": $(jq -Rn --arg s "$origin_url" '$s'),
+                          \"private\": false
+                        }"
+                    fi
 
-                      if [ "$status" = "404" ]; then
-                        echo "Creating repository: $ORG_NAME/$name"
+                    curl -fsSL \
+                      -X PATCH \
+                      -H "Authorization: Bearer $MIRROR_TOKEN" \
+                      -H "Accept: application/vnd.github+json" \
+                      "https://api.github.com/repos/$ORG_NAME/$repo" \
+                      -d "{
+                        \"description\": $(jq -Rn --arg s "$description (read-only mirror)" '$s'),
+                        \"homepage\": $(jq -Rn --arg s "$origin_url" '$s')
+                      }"
 
-                        curl -s \
-                          -X POST \
-                          -H "Authorization: Bearer $MIRROR_TOKEN" \
-                          -H "Accept: application/vnd.github+json" \
-                          "https://api.github.com/orgs/$ORG_NAME/repos" \
-                          -d "{
-                            \"name\": \"$name\",
-                            \"private\": false
-                          }"
-                      fi
+                    curl -fsSL \
+                      -X PUT \
+                      -H "Authorization: Bearer $MIRROR_TOKEN" \
+                      -H "Accept: application/vnd.github+json" \
+                      "https://api.github.com/repos/$ORG_NAME/$repo/topics" \
+                      -d "{\"names\":$topics}"
 
-                      rm -rf "$name.git"
+                    rm -rf "$repo.git"
 
-                      git clone --mirror "$clone_url" "$name.git"
+                    git clone --mirror "$clone_url" "$repo.git"
 
-                      cd "$name.git"
+                    cd "$repo.git"
 
-                      git remote add mirror \
-                        "https://x-access-token:$MIRROR_TOKEN@github.com/$ORG_NAME/$name.git"
+                    git remote add mirror \
+                      "https://x-access-token:$MIRROR_TOKEN@github.com/$ORG_NAME/$repo.git"
 
-                      git push --prune mirror \
-                        '+refs/heads/*:refs/heads/*' \
-                        '+refs/tags/*:refs/tags/*'
+                    git push --prune mirror \
+                      '+refs/heads/*:refs/heads/*' \
+                      '+refs/tags/*:refs/tags/*'
 
-                      cd ..
+                    cd ..
 
-                      rm -rf "$name.git"
+                    rm -rf "$repo.git"
 
                   done < repos.txt
