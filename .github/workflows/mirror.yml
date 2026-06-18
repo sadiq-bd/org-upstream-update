@@ -67,8 +67,12 @@ jobs:
 
                       cd "$name.git"
 
-                      git push --mirror \
+                      git remote add mirror \
                         "https://x-access-token:$MIRROR_TOKEN@github.com/$ORG_NAME/$name.git"
+
+                      git push --prune mirror \
+                        '+refs/heads/*:refs/heads/*' \
+                        '+refs/tags/*:refs/tags/*'
 
                       cd ..
 
