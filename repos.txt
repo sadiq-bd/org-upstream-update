@@ -1,0 +1,4 @@
+https://github.com/sadiq-bd/lockscreen-powermenu-blocker
+https://github.com/sadiq-bd/ai-support-agent
+https://github.com/sadiq-bd/av-dl
+https://github.com/sadiq-bd/sddm-cli-theme

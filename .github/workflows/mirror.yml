@@ -1,0 +1,77 @@
+name: Mirror Repositories
+
+on:
+    schedule:
+        - cron: "*/5 * * * *"
+    workflow_dispatch:
+
+concurrency:
+    group: mirror-sync
+    cancel-in-progress: false
+
+jobs:
+    mirror:
+        runs-on: ubuntu-latest
+
+        steps:
+            - name: Checkout automation repo
+              uses: actions/checkout@v4
+
+            - name: Mirror repositories
+              env:
+                  MIRROR_TOKEN: ${{ secrets.MIRROR_TOKEN }}
+                  ORG_NAME: SpectraArcLabs
+              run: |
+                  set -euo pipefail
+
+                  while IFS= read -r repo; do
+
+                      # Skip comments
+                      [[ "$repo" =~ ^[[:space:]]*# ]] && continue
+
+                      # Skip blank lines
+                      [[ -z "${repo// }" ]] && continue
+
+                      repo="${repo%/}"
+
+                      clone_url="$repo"
+                      [[ "$clone_url" != *.git ]] && clone_url="${clone_url}.git"
+
+                      name=$(basename "$clone_url" .git)
+
+                      echo "Processing: $name"
+
+                      status=$(curl -s \
+                        -o /dev/null \
+                        -w "%{http_code}" \
+                        -H "Authorization: Bearer $MIRROR_TOKEN" \
+                        "https://api.github.com/repos/$ORG_NAME/$name")
+
+                      if [ "$status" = "404" ]; then
+                        echo "Creating repository: $ORG_NAME/$name"
+
+                        curl -s \
+                          -X POST \
+                          -H "Authorization: Bearer $MIRROR_TOKEN" \
+                          -H "Accept: application/vnd.github+json" \
+                          "https://api.github.com/orgs/$ORG_NAME/repos" \
+                          -d "{
+                            \"name\": \"$name\",
+                            \"private\": false
+                          }"
+                      fi
+
+                      rm -rf "$name.git"
+
+                      git clone --mirror "$clone_url" "$name.git"
+
+                      cd "$name.git"
+
+                      git push --mirror \
+                        "https://x-access-token:$MIRROR_TOKEN@github.com/$ORG_NAME/$name.git"
+
+                      cd ..
+
+                      rm -rf "$name.git"
+
+                  done < repos.txt
